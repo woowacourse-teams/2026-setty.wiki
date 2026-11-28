@@ -1,11 +1,13 @@
-# Setty 시스템 아키텍처
+[위키 홈](https://github.com/woowacourse-teams/2026-setty/wiki)
+
+[AWS 네트워크](#aws-네트워크) | [외부 연동](#외부-결제와-웹-푸시-및-행동-이벤트) | [배송 이벤트](#모듈러-모놀리스와-배송-이벤트) | [스케줄러와 관측](#jvm-스케줄러와-서버-관측) | [CI/CD와 블루그린 전환](#cicd와-블루그린-전환)
 
 ## AWS 네트워크
 
 CloudFront는 AWS 엣지에 있고 S3는 VPC 밖에 있다. 서울 리전 VPC의 공개 진입점은 ALB이며 dev와 prod는 프라이빗 EC2를 한 대씩 사용한다.
 
 ```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#ffffff","primaryColor":"#ffffff","primaryBorderColor":"#778a9e","primaryTextColor":"#20364b","lineColor":"#50647a","edgeLabelBackground":"#ffffff","fontFamily":"Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif","fontSize":"17px"},"architecture":{"iconSize":62,"fontSize":15,"padding":22,"nodeSeparation":72,"seed":1}}}%%
+%%{init: {"architecture":{"iconSize":62,"fontSize":15,"padding":22,"nodeSeparation":72,"seed":1}}}%%
 architecture-beta
     group clients(cloud)[Clients]
     group aws(cloud)[AWS Cloud]
@@ -41,7 +43,7 @@ architecture-beta
 ## 외부 결제와 웹 푸시 및 행동 이벤트
 
 ```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#ffffff","primaryColor":"#ffffff","primaryBorderColor":"#778a9e","primaryTextColor":"#20364b","lineColor":"#50647a","edgeLabelBackground":"#ffffff","fontFamily":"Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif","fontSize":"17px"},"architecture":{"iconSize":62,"fontSize":15,"padding":22,"nodeSeparation":72,"seed":1}}}%%
+%%{init: {"architecture":{"iconSize":62,"fontSize":15,"padding":22,"nodeSeparation":72,"seed":1}}}%%
 architecture-beta
     group services(cloud)[External]
     service backend(server)[Spring Boot]
@@ -68,7 +70,7 @@ architecture-beta
 회원과 매물, 주문과 결제 및 배송과 정산은 같은 Spring Boot JVM의 모듈이다. 배송 요청 생성과 목록 재조회에 참여하는 구성 요소를 아래에 표시했다.
 
 ```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#ffffff","fontFamily":"Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif","fontSize":"16px"},"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1},"themeCSS":".architecture-services text,.architecture-groups text{paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}"}}%%
+%%{init: {"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1}}}%%
 architecture-beta
     group host(server)[EC2]
     group jvm(cloud)[Spring Boot JVM] in host
@@ -113,12 +115,14 @@ architecture-beta
 | TX3 배송 요청 | TX2 커밋 후 배송 리스너가 새 트랜잭션에서 배송 요청을 생성한다. |
 | SSE와 재조회 | TX3 커밋 후 SSE가 변경 알림을 보낸다. 기사 앱은 `GET /api/delivery/requests`로 요청하고 배송 API는 MySQL에서 최신 목록을 조회해 응답한다. |
 
+결제 실패와 배차 취소 시나리오는 [이벤트 시나리오 지도](https://claude.ai/artifact/KJcVmc6GSjzTW591XBcJuX)에서 볼 수 있습니다.
+
 ## JVM 스케줄러와 서버 관측
 
 주기 작업은 환경별 EC2의 Spring Boot JVM 안에서 실행된다. Spring Modulith는 MySQL의 Event Publication Registry에 남은 발행 기록을 기준으로 재처리한다.
 
 ```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#ffffff","fontFamily":"Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif","fontSize":"16px"},"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1},"themeCSS":".architecture-services text,.architecture-groups text{paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}"}}%%
+%%{init: {"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1}}}%%
 architecture-beta
     group host(server)[EC2]
     group jobs(cloud)[JVM Jobs] in host
@@ -167,7 +171,7 @@ architecture-beta
 ## CI/CD와 블루그린 전환
 
 ```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#ffffff","fontFamily":"Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif","fontSize":"16px"},"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1},"themeCSS":".architecture-services text,.architecture-groups text{paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}"}}%%
+%%{init: {"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1}}}%%
 architecture-beta
     group github(cloud)[GitHub]
     group aws(cloud)[AWS Deployment]
