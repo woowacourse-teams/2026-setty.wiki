@@ -1,6 +1,6 @@
 [위키 홈](https://github.com/woowacourse-teams/2026-setty/wiki)
 
-[AWS 네트워크](#aws-네트워크) | [외부 연동](#외부-결제와-웹-푸시-및-행동-이벤트) | [배송 이벤트](#모듈러-모놀리스와-배송-이벤트) | [스케줄러와 관측](#jvm-스케줄러와-서버-관측) | [CI/CD와 블루그린 전환](#cicd와-블루그린-전환)
+[AWS 네트워크](#aws-네트워크) | [결제 승인과 복구](#결제-승인과-복구) | [JVM 스케줄러](#jvm-스케줄러) | [CI/CD와 블루그린 전환](#cicd와-블루그린-전환)
 
 ## AWS 네트워크
 
@@ -40,133 +40,54 @@ architecture-beta
 | ALB와 EC2 | 환경별 대상 그룹의 EC2 포트 80으로 전달한다. dev는 `/dev` 접두사를 제거한다. Nginx가 Spring Boot로 전달하며 MySQL은 같은 VM에서 실행한다. |
 | 매물 이미지 | 클라이언트는 S3 URL로 직접 조회한다. Spring Boot는 S3 SDK로 업로드한다. |
 
-## 외부 결제와 웹 푸시 및 행동 이벤트
+### 서버 로그와 메트릭
+
+Spring Boot의 JSON 콘솔 로그는 systemd가 journald에 남긴다. Micrometer 메트릭은 로컬 OTLP 수집 에이전트에 전송되며 CloudWatch에서 HTTP, JVM, DB 커넥션과 SSE 상태를 확인하는 데 사용한다. 저장소 설정에서 dev의 OTLP 전송은 기본 활성이고, prod는 `SETTY_METRICS_ENABLED=true`로 활성화한다. [인프라 구성 원본](https://github.com/woowacourse-teams/2026-setty/blob/main/docs/images/system-infrastructure.svg) · [dev 설정](https://github.com/woowacourse-teams/2026-setty/blob/main/server/src/main/resources/application-dev.yml) · [prod 설정](https://github.com/woowacourse-teams/2026-setty/blob/main/server/src/main/resources/application-prod.yml)
+
+## 결제 승인과 복구
+
+웹은 서버가 계산한 주문 총액으로 토스페이먼츠 결제 위젯을 연다. 결제 인증을 마치면 브라우저가 웹으로 돌아오고, 웹은 결제 키와 주문번호 및 금액을 Setty 서버에 보낸다. 서버는 금액을 검증하고 결제 시도를 `UNKNOWN`으로 저장한 뒤 토스에 승인을 요청한다. 토스의 응답을 기다리는 동안에는 DB 트랜잭션을 열어 두지 않는다.
 
 ```mermaid
-%%{init: {"architecture":{"iconSize":62,"fontSize":15,"padding":22,"nodeSeparation":72,"seed":1}}}%%
-architecture-beta
-    group services(cloud)[External]
-    service backend(server)[Spring Boot]
-    service web(internet)[React Web]
-    service fcm(cloud)[FCM]
-    service toss(cloud)[Toss] in services
-    service posthog(cloud)[PostHog] in services
-
-    backend:R --> L:fcm
-    fcm:R --> L:web
-    web:R --> L:toss
-    web:T --> L:posthog
+sequenceDiagram
+    participant Web as React 웹
+    participant Server as Setty 서버
+    participant Toss as 토스페이먼츠
+    Web->>Server: 주문 생성
+    Server-->>Web: 주문 ID와 총액
+    Web->>Toss: 결제 위젯에서 인증 요청
+    Toss-->>Web: 성공 URL로 복귀
+    Web->>Server: POST /api/payments/confirm
+    Server->>Server: 금액 검증과 UNKNOWN 저장
+    Server->>Toss: 결제 승인 요청
+    Toss-->>Server: 승인 응답
+    Server->>Server: 주문 결과 커밋 후 결제 결과 저장
+    Server-->>Web: 승인 처리 결과
 ```
 
-| 연동 | 요청 흐름 |
+| 상황 | 처리 |
 | --- | --- |
-| FCM | Spring Boot → FCM → React 웹으로 키워드 알림을 보낸다. |
-| Toss Payments | React 웹에서 결제 위젯을 호출한다. |
-| PostHog | React 웹에서 사용자 행동 이벤트를 전송한다. |
-| Android 앱 | Kotlin 앱은 미배포 상태다. |
+| 승인 확인 | 주문이 결제 가능하면 `PAID`로 변경하고 결제를 `DONE`으로 기록한다. 주문 결정과 결제 기록은 각각 커밋한다. |
+| 승인 결과 미확정 | 응답을 받지 못했거나 승인 확인 뒤 기록이 중단되면 `UNKNOWN` 시도를 남긴다. 복구 작업이 토스에 결과를 조회한다. 앞서 주문 결과가 커밋됐다면 그 결정을 그대로 사용한다. |
+| 만료 또는 판매자 취소 후 승인 확인 | 결제를 `DONE`으로 기록하면서 전액 환불 대상을 함께 저장한다. 복구 작업이 토스 취소 API를 호출하고 결과를 기록한다. |
 
-## 모듈러 모놀리스와 배송 이벤트
+[웹 결제 복귀 화면](https://github.com/woowacourse-teams/2026-setty/blob/main/client/src/features/payment/PaymentReturnScreen.tsx) · [결제 승인 기록 코드](https://github.com/woowacourse-teams/2026-setty/blob/main/server/src/main/java/setty/payment/application/PaymentApprovalRecorder.java) · [결제 정책](https://github.com/woowacourse-teams/2026-setty/blob/main/docs/policy/payment.md)
 
-회원과 매물, 주문과 결제 및 배송과 정산은 같은 Spring Boot JVM의 모듈이다. 배송 요청 생성과 목록 재조회에 참여하는 구성 요소를 아래에 표시했다.
+## JVM 스케줄러
 
-```mermaid
-%%{init: {"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1}}}%%
-architecture-beta
-    group host(server)[EC2]
-    group jvm(cloud)[Spring Boot JVM] in host
-    service payment(server)[Payment] in jvm
-    service order(server)[Order] in jvm
-    service delivery(server)[Delivery] in jvm
-    service sse(internet)[SSE] in jvm
-    service list_api(server)[List API] in jvm
-    service mysql(database)[MySQL] in host
-    service driver(internet)[Expo App]
-    junction confirmed in jvm
-    junction created in jvm
-    junction notify in jvm
-    junction reads in jvm
-    junction reload
+환경별 EC2의 Spring Boot JVM에서 주문 마감과 결제·이벤트 복구 작업을 실행한다. 아래 주기는 저장소 설정의 기본값이다.
 
-    payment:R --> L:order
-    order:R -- L:confirmed
-    confirmed:R --> L:delivery
-    confirmed:B --> L:mysql
-    delivery:R -- L:created
-    created:R -- L:notify
-    notify:R --> L:sse
-    created:B --> T:mysql
-    sse:R --> L:driver
-    driver:R -- L:reload
-    reload:B --> R:list_api
-    list_api:L -- R:reads
-    reads:B --> R:mysql
+| 주기 작업 | 기본 실행 간격 | 대상과 처리 |
+| --- | --- | --- |
+| 대기 주문 만료 | 1분 | 결제 기한을 넘긴 `PENDING` 주문을 만료시키고 매물 선점을 해제한다. |
+| 판매 자동 완료 | 1분 | 배송 완료 뒤 3일이 지난 주문을 판매 완료로 전환한다. |
+| 주문 재확정 | 5분 | 결제 만료 시각에서 15분이 지난 뒤에도 `PAID`에 머문 주문을 다시 확정한다. |
+| 결제 결과 확인과 환불 | 5분 | 시도 후 10분 이상 지난 `UNKNOWN` 결제를 토스에서 조회한 뒤, 기록된 환불 대상을 처리한다. 토스 응답을 기다리는 작업은 결제 전용 스레드에 넘겨 주문 만료 같은 다른 작업이 대기하지 않게 한다. |
+| 실패한 이벤트 재제출 | 1분 | MySQL의 `EVENT_PUBLICATION`에서 `FAILED`로 기록되고 총 시도 횟수가 5회 미만인 건을 해당 리스너에 다시 전달한다. |
 
-    align row payment order confirmed delivery created notify sse driver reload
-    align row reads list_api
-    align column created mysql
-    align column notify reads
-    align column sse list_api
-```
+블루그린 전환 중에는 이전 JVM이 이벤트를 처리하고 있을 수 있다. 새 JVM의 기동 시점 재발행은 꺼 두고, Spring Modulith가 장시간 진행 상태에 남은 기록을 `FAILED`로 바꾸면 주기 작업에서 재제출한다.
 
-| 순서 | 동작 |
-| --- | --- |
-| TX1 결제 승인 | 결제 모듈이 승인 정보를 전달한다. 주문 모듈은 PAID 변경과 `OrderPaid` 발행 기록을 같은 트랜잭션으로 커밋한다. |
-| TX2 주문 확정 | TX1 커밋 후 `OrderPaid` 리스너가 실행된다. 주문 확정과 `OrderConfirmed` 발행 기록을 같은 트랜잭션으로 커밋한다. |
-| TX3 배송 요청 | TX2 커밋 후 배송 리스너가 새 트랜잭션에서 배송 요청을 생성한다. |
-| SSE와 재조회 | TX3 커밋 후 SSE가 변경 알림을 보낸다. 기사 앱은 `GET /api/delivery/requests`로 요청하고 배송 API는 MySQL에서 최신 목록을 조회해 응답한다. |
-
-결제 실패와 배차 취소 시나리오는 [이벤트 시나리오 지도](https://claude.ai/artifact/KJcVmc6GSjzTW591XBcJuX)에서 볼 수 있습니다.
-
-## JVM 스케줄러와 서버 관측
-
-주기 작업은 환경별 EC2의 Spring Boot JVM 안에서 실행된다. Spring Modulith는 MySQL의 Event Publication Registry에 남은 발행 기록을 기준으로 재처리한다.
-
-```mermaid
-%%{init: {"architecture":{"iconSize":64,"fontSize":15,"padding":30,"nodeSeparation":77,"seed":1}}}%%
-architecture-beta
-    group host(server)[EC2]
-    group jobs(cloud)[JVM Jobs] in host
-    service app(server)[Spring JVM] in host
-    service clocks(server)[Scheduler] in jobs
-    service orders(server)[Order Jobs] in jobs
-    service payments(server)[Payment Jobs] in jobs
-    service replay(server)[Replay Events] in jobs
-    service db(database)[MySQL] in host
-    service journal(disk)[journald] in host
-    service agent(server)[OTLP Agent] in host
-    service cloudwatch(cloud)[CloudWatch]
-    junction outputs in host
-    junction tasks in jobs
-    junction records in jobs
-
-    app:R -- L:outputs
-    outputs:R --> L:clocks
-    outputs:T --> R:journal
-    outputs:B --> R:agent
-    agent:L --> R:cloudwatch
-    clocks:R -- L:tasks
-    tasks:T --> L:orders
-    tasks:R --> L:payments
-    tasks:B --> L:replay
-    replay:R -- L:records
-    records:B --> T:db
-
-    align row app outputs clocks tasks payments
-    align row journal orders
-    align row cloudwatch agent replay records
-    align column journal app agent
-    align column orders payments replay
-    align column records db
-```
-
-| 구성 요소 | 동작 |
-| --- | --- |
-| Scheduler | Spring Scheduler가 주문, 결제 및 이벤트 재처리 작업을 주기적으로 실행한다. |
-| Order Jobs | 대기 주문을 만료하고 PAID에 머문 주문을 재확정한다. |
-| Payment Jobs | 결제 결과를 다시 확인하고 환불 대상을 처리한다. |
-| Replay Events | MySQL의 `EVENT_PUBLICATION`을 조회해 미완료 이벤트를 해당 리스너에 재제출한다. |
-| journald | Spring Boot의 JSON 로그를 남긴다. |
-| OTLP Agent와 CloudWatch | Micrometer 메트릭을 OTLP로 수집해 CloudWatch로 보낸다. HTTP 요청 수와 5xx 및 응답 시간, JVM 힙과 HikariCP 커넥션, SSE 활성 연결과 종료 사유를 확인한다. |
+[주기·이벤트 복구 설정](https://github.com/woowacourse-teams/2026-setty/blob/main/server/src/main/resources/application.yml) · [결제 복구 코드](https://github.com/woowacourse-teams/2026-setty/blob/main/server/src/main/java/setty/payment/application/PaymentRecoveryScheduler.java) · [이벤트 재제출 코드](https://github.com/woowacourse-teams/2026-setty/blob/main/server/src/main/java/setty/global/event/FailedEventResubmissionScheduler.java)
 
 ## CI/CD와 블루그린 전환
 
